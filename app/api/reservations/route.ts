@@ -1,43 +1,18 @@
 import { and, eq, lt, gt, asc, sql } from "drizzle-orm";
 import { env } from "cloudflare:workers";
 import { getDb } from "../../../db";
-import { auditLogs, editingStaff, reservations, scheduleBlocks, smtpSettings, users } from "../../../db/schema";
+import { auditLogs, editingStaff, reservations, scheduleBlocks, smtpSettings, technicalStaff, users } from "../../../db/schema";
 import { assignOperators, requiresManualAssignment } from "../../../lib/operator-roster";
 import { sendSmtpMail } from "../../../lib/smtp";
 import { canOverwriteFixed, fixedBlocksForBooking, fixedOverrideKey } from "../../../lib/fixed-schedule";
 
-const FIXED = [
-  { start: "08:00", end: "09:00", title: "Preparación Para Ellas", program: "Para Ellas", color: "#E9A2B5", kind: "preparación" },
-  { start: "09:00", end: "11:00", title: "Para Ellas · En vivo", program: "Para Ellas", color: "#E9A2B5", kind: "en vivo" },
-  { start: "11:00", end: "11:15", title: "Avance informativo y grabación avance informativo", program: "Avance informativo", color: "#E26954", kind: "vivo + grabación" },
-  { start: "12:00", end: "12:15", title: "Grabación cápsulas Espectáculos · Cultura", program: "Noticiero", color: "#E5A23B", kind: "grabación" },
-  { start: "12:30", end: "14:00", title: "Noticiero · En vivo", program: "Noticiero", color: "#4976BA", kind: "en vivo" },
-  { start: "18:00", end: "20:00", title: "De tu taco · En vivo", program: "De tu taco", color: "#56A68A", kind: "en vivo" },
-  { start: "20:00", end: "20:30", title: "Preparación editorial", program: "ON", color: "#8D6CC4", kind: "preparación" },
-  { start: "20:30", end: "21:00", title: "Editorial ON", program: "ON", color: "#8D6CC4", kind: "grabación" },
-  { start: "21:00", end: "22:00", title: "ON · En vivo", program: "ON", color: "#8D6CC4", kind: "en vivo" },
-];
 const CHANGE_REASONS=["Canceló el invitado","Falla de coordinación","No llegó el invitado","Falla técnica u operativa","Otro"];
 const EQUIPMENT_NEEDS=["CÁMARAS","LUCES","MICRÓFONOS","AUDIO","INTERCOMUNICACIÓN","CABLEADO / ENERGÍA","MONITOREO / VTR","OTRO APOYO"];
 const EDITING_ROLES=["EDITOR","CAMAROGRAFO","FILMAKER","CLIPEADOR"];
 function validReason(reason:string,detail:string){return CHANGE_REASONS.includes(reason)&&(reason!=="Otro"||detail.trim().length>=3)}
 function genericEquipment(value:unknown){return [...new Set(String(value||"").split(",").map(v=>v.trim().toUpperCase()).filter(v=>EQUIPMENT_NEEDS.includes(v)))].join(", ")}
 function isTalentArea(value:unknown){return String(value||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim().toUpperCase()==="TALENTO HUMANO"}
-async function ensureUsageCategory(){
-  const columns=[
-    "ALTER TABLE reservations ADD COLUMN usage_category text DEFAULT 'grabación' NOT NULL",
-    "ALTER TABLE reservations ADD COLUMN approval_by text DEFAULT '' NOT NULL",
-    "ALTER TABLE reservations ADD COLUMN approval_at text",
-    "ALTER TABLE reservations ADD COLUMN denial_reason text DEFAULT '' NOT NULL",
-    "ALTER TABLE reservations ADD COLUMN sound_set_people integer DEFAULT 0 NOT NULL",
-    "ALTER TABLE reservations ADD COLUMN sound_microphones integer DEFAULT 0 NOT NULL",
-    "ALTER TABLE reservations ADD COLUMN sound_instrument_lines integer DEFAULT 0 NOT NULL",
-    "ALTER TABLE reservations ADD COLUMN sound_own_system integer DEFAULT false NOT NULL",
-    "ALTER TABLE reservations ADD COLUMN editing_requests text DEFAULT '[]' NOT NULL",
-    "ALTER TABLE reservations ADD COLUMN assigned_editing_staff text DEFAULT '[]' NOT NULL",
-  ];
-  for(const statement of columns)try{await env.DB.prepare(statement).run()}catch{}
-}
+
 function editingRoles(value:unknown){const values=Array.isArray(value)?value:String(value||"").split(",");return [...new Set(values.map(item=>normalized(item)).filter(item=>EDITING_ROLES.includes(item)))]}
 function parseEditing(value:string){try{return JSON.parse(value||"[]") as {role:string;name:string}[]}catch{return []}}
 
@@ -59,25 +34,16 @@ const countsAsStoppedTime=(date:string,startTime:string)=>{
 const privilegedReservationRoles=["administrador","jefe_operaciones","jefe_produccion","productor"];
 const operationalAssignmentRoles=["administrador","jefe_operaciones","productor"];
 
-function validate(payload: Record<string, unknown>, allowFixedWindow=false) {
+function validate(payload: Record<string, unknown>) {
   const required = ["title", "program", "locationType", "date", "startTime", "endTime", "requester", "requesterEmail"];
   for (const field of required) if (!String(payload[field] ?? "").trim()) return `Falta completar: ${field}`;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(String(payload.date))||Number.isNaN(Date.parse(String(payload.date))))return "Fecha no valida.";
-  if(!["radio","estudio","exteriores"].includes(String(payload.locationType)))return "Espacio no valido.";
+  if(!["radio","estudio","exteriores","chroma"].includes(String(payload.locationType)))return "Espacio no valido.";
   if(![payload.startTime,payload.endTime].every(t=>/^([01]\d|2[0-3]):[0-5]\d$/.test(String(t))))return "Horario no valido.";
   const start = String(payload.startTime);
   const end = String(payload.endTime);
   if (minutes(start) >= minutes(end)) return "La hora de fin debe ser posterior a la hora de inicio.";
   if (minutes(start) < 360 || minutes(end) > 1320) return "Las reservas deben estar entre las 06:00 y las 22:00.";
-  // Estudio II queda completamente disponible los sÃ¡bados y domingos. La
-  // franja de cÃ¡psulas/noticiero solo corresponde a la operaciÃ³n de lunes a
-  // viernes; aplicar esa regla el fin de semana impedÃ­a reservas vÃ¡lidas.
-  const bookingDay=new Date(`${String(payload.date)}T12:00:00`).getDay();
-  const isWeekday=bookingDay>=1&&bookingDay<=5;
-  if(payload.locationType==="estudio"&&isWeekday&&!allowFixedWindow){
-    const startMin=minutes(start),endMin=minutes(end); // franja protegida 11:00 (660) – 12:30 (750): solo reservable dentro de 11:00–12:00 (720)
-    if(startMin<750&&endMin>660&&(startMin<660||endMin>720))return "Estudio II: en la franja de 11:00 a 12:30 solo se puede reservar de 11:00 a 12:00.";
-  }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(payload.requesterEmail))) return "El correo del solicitante no es válido.";
   if(isSoundsProgram(payload.program)){
     const people=Number(payload.soundSetPeople),microphones=Number(payload.soundMicrophones),lines=Number(payload.soundInstrumentLines),ownSystem=payload.soundOwnSystem===true||payload.soundOwnSystem==="on"||payload.soundOwnSystem==="true";
@@ -147,14 +113,13 @@ export async function POST(request: Request) {
   try {
     
     const payload = await request.json() as Record<string, unknown>;
-    const issue = validate(payload,true);
+    const issue = validate(payload);
     if (issue) return Response.json({ error: issue }, { status: 400 });
     payload.usageCategory=payload.locationType==="estudio"?(isTalentArea(payload.requestingArea)?"actividades internas":String(payload.usageCategory||"grabaci\u00f3n")):"grabaci\u00f3n";
     const actor=await activeActor(String(request.headers.get("x-ed-user-email")||""));
     if(!actor)return Response.json({error:"No se pudo identificar al usuario que registra la solicitud."},{status:403});
     if(!privilegedReservationRoles.includes(actor.role)){payload.requesterEmail=actor.email;payload.requester=actor.name;}
     const fixedClashes=await fixedConflicts(payload);
-    const windowIssue=validate(payload,canOverwriteFixed(actor.role)&&fixedClashes.length>0);if(windowIssue)return Response.json({error:windowIssue},{status:400});
     const overrideIssue=fixedOverrideIssue(payload,fixedClashes,actor.role);if(overrideIssue)return overrideIssue;
     const db = getDb();
     const activeExisting=await reservationConflict(payload);
@@ -208,7 +173,7 @@ export async function PATCH(request: Request) {
       await db.insert(auditLogs).values({reservationId:id,action:"asignación de edición",actorEmail:actor.email,actorName:actor.name,changes:JSON.stringify({personalEdicion:{before:parseEditing(before.assignedEditingStaff),after:cleaned}})});
       return Response.json({reservation:{...saved,assignedOperators:JSON.parse(saved.assignedOperators||"[]"),editingRequests:requested,assignedEditingStaff:cleaned}});
     }
-    const issue = validate(payload,true);
+    const issue = validate(payload);
     if (issue) return Response.json({ error: issue }, { status: 400 });
     payload.usageCategory=payload.locationType==="estudio"?(isTalentArea(payload.requestingArea)?"actividades internas":String(payload.usageCategory||"grabaci\u00f3n")):"grabaci\u00f3n";
 
@@ -221,7 +186,6 @@ export async function PATCH(request: Request) {
     if(!privilegedReservationRoles.includes(actor.role)&&actor.email!==before.requesterEmail)return Response.json({error:"Solo el solicitante o un Productor puede modificar esta solicitud."},{status:403});
     if(!privilegedReservationRoles.includes(actor.role)){payload.requesterEmail=before.requesterEmail;payload.requester=before.requester;}
     const fixedClashes=await fixedConflicts(payload);
-    const windowIssue=validate(payload,canOverwriteFixed(actor.role)&&fixedClashes.length>0);if(windowIssue)return Response.json({error:windowIssue},{status:400});
     const overrideIssue=fixedOverrideIssue(payload,fixedClashes,actor.role);if(overrideIssue)return overrideIssue;
     const conflict=await reservationConflict(payload,id);
     if (conflict) return Response.json({ error: `Horario no disponible: coincide con “${conflict.title}” (${conflict.startTime}–${conflict.endTime}) e incluye 15 minutos operativos posteriores.` }, { status: 409 });
@@ -230,8 +194,17 @@ export async function PATCH(request: Request) {
     const canManageOperations=operationalAssignmentRoles.includes(actor.role),talentRequest=isTalentArea(payload.requestingArea),requestedRoles=talentRequest?[]:String(payload.crewDetail||"").split(",").map(v=>v.trim()).filter(Boolean);
     if(talentRequest&&payload.locationType==="estudio")payload.usageCategory="actividades internas";
     const manualAssignments=Array.isArray(payload.manualAssignments)?payload.manualAssignments as {name:string;role:string;startTime:string;endTime:string}[]:[];
+    const keepChromaAssignments=payload.locationType==="chroma"&&before.locationType==="chroma"&&!Array.isArray(payload.manualAssignments);
     const manual=requiresManualAssignment(String(payload.date),String(payload.locationType));
-    const assignedOperators=talentRequest?[]:manual?(canManageOperations?manualAssignments.filter(a=>a.name?.trim()&&requestedRoles.includes(a.role)).map(a=>({...a,name:a.name.trim().toUpperCase(),startTime:String(payload.startTime),endTime:String(payload.endTime)})):(JSON.parse(before.assignedOperators||"[]") as {name:string;role:string;startTime:string;endTime:string}[]).filter(a=>requestedRoles.includes(a.role)).map(a=>({...a,startTime:String(payload.startTime),endTime:String(payload.endTime)}))):await assignOperators(String(payload.date),String(payload.locationType),String(payload.program),String(payload.startTime),String(payload.endTime),requestedRoles);
+    if(payload.locationType==="chroma"&&canManageOperations&&manualAssignments.some(item=>item?.name)){
+      const eligible=await db.select().from(technicalStaff).where(eq(technicalStaff.active,true));
+      const selected=manualAssignments.filter(item=>item?.name);
+      if(selected.some(item=>typeof item.name!=="string"||!requestedRoles.includes(item.role)||!eligible.some(person=>normalized(person.name)===normalized(item.name)&&normalized(person.role)===normalized(item.role)))||new Set(selected.map(item=>item.role)).size!==selected.length)
+        return Response.json({error:"Seleccione una persona activa del catálogo por cada función asignada en Chroma."},{status:400});
+    }
+    const crossesChroma=before.locationType!==payload.locationType&&(before.locationType==="chroma"||payload.locationType==="chroma");
+    const previousOperators=crossesChroma?"[]":before.assignedOperators||"[]";
+    const assignedOperators=talentRequest?[]:manual?(canManageOperations&&!keepChromaAssignments?manualAssignments.filter(a=>a?.name?.trim()&&requestedRoles.includes(a.role)).map(a=>({...a,name:a.name.trim().toUpperCase(),startTime:String(payload.startTime),endTime:String(payload.endTime)})):(JSON.parse(previousOperators) as {name:string;role:string;startTime:string;endTime:string}[]).filter(a=>requestedRoles.includes(a.role)).map(a=>({...a,startTime:String(payload.startTime),endTime:String(payload.endTime)}))):await assignOperators(String(payload.date),String(payload.locationType),String(payload.program),String(payload.startTime),String(payload.endTime),requestedRoles);
     const nextEditingRequests=payload.locationType==="exteriores"?[]:editingRoles(payload.editingRoles);
     const values = { title:String(payload.program), program:String(payload.program), requestingArea:String(payload.requestingArea||"PRODUCCIÓN"), locationType:String(payload.locationType), usageCategory:payload.locationType==="estudio"?String(payload.usageCategory||"grabación"):"grabación", locationDetail:payload.locationType==="exteriores"?String(payload.locationDetail||""):"", date:String(payload.date), startTime:String(payload.startTime), endTime:String(payload.endTime), requester:String(payload.requester), requesterEmail:String(payload.requesterEmail), requesterPhone:String(payload.requesterPhone||""), crew:requestedRoles.length, crewDetail:requestedRoles.join(", "), assignedOperators:JSON.stringify(assignedOperators), equipment:talentRequest?"":payload.locationType==="exteriores"?genericEquipment(payload.equipment):"", requirements:String(payload.requirements||""), notes:String(payload.notes||""), color:String(payload.color||"#4976BA"),status:fixedClashes.length?"aprobada":"pendiente",approvalBy:fixedClashes.length?actor.email:"",approvalAt:fixedClashes.length?new Date().toISOString():null,denialReason:"",fixedOverride:fixedClashes.length>0,soundSetPeople:isSoundsProgram(payload.program)?Number(payload.soundSetPeople):0,soundMicrophones:isSoundsProgram(payload.program)&&!payload.soundOwnSystem?Number(payload.soundMicrophones):0,soundInstrumentLines:isSoundsProgram(payload.program)&&!payload.soundOwnSystem?Number(payload.soundInstrumentLines):0,soundOwnSystem:isSoundsProgram(payload.program)&&Boolean(payload.soundOwnSystem),editingRequests:JSON.stringify(nextEditingRequests),assignedEditingStaff:JSON.stringify(parseEditing(before.assignedEditingStaff).filter(item=>nextEditingRequests.includes(normalized(item.role)))),...(scheduleChanged?{rescheduleReason:reason,rescheduleDetail:detail}:{}) };
     const changes: Record<string,{before:unknown;after:unknown}> = {};

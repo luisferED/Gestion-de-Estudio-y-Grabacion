@@ -15,9 +15,9 @@ const payload={title:'BOOKING',program:'BOOKING',date:'2026-11-18',locationType:
 
 async function fixture(role='administrador',{rows=[],schedule=blocks,race=false}={}){
   const actor={email:'actor@example.test',name:'Fixture Actor',role,active:true},audits=[],stored=rows.map(r=>({...r}));
-  const tables=Object.fromEntries(['reservations','scheduleBlocks','users','auditLogs','smtpSettings','editingStaff'].map(name=>[name,new Proxy({table:name},{get:(target,key)=>key==='table'?name:{table:name,key}})]));
+  const tables=Object.fromEntries(['reservations','scheduleBlocks','users','auditLogs','smtpSettings','technicalStaff','editingStaff'].map(name=>[name,new Proxy({table:name},{get:(target,key)=>key==='table'?name:{table:name,key}})]));
   const matches=(row,condition)=>!condition|| (Array.isArray(condition)?condition.every(c=>matches(row,c)):row[condition.column.key]===condition.value);
-  const data=table=>({reservations:stored,scheduleBlocks:schedule,users:[actor],auditLogs:audits,smtpSettings:[],editingStaff:[]}[table.table]);
+  const data=table=>({reservations:stored,scheduleBlocks:schedule,users:[actor],auditLogs:audits,smtpSettings:[],technicalStaff:[],editingStaff:[]}[table.table]);
   const mutation=rows=>({returning:async()=>rows,then:resolve=>resolve(undefined)});
   const db={select:()=>({from:table=>{let conditions;const chain={where:c=>{conditions=c;return chain;},limit:async n=>data(table).filter(r=>matches(r,conditions)).slice(0,n),orderBy:async()=>data(table).filter(r=>matches(r,conditions)),then:resolve=>resolve(data(table).filter(r=>matches(r,conditions)))};return chain;}}),
     insert:table=>({values:value=>{if(table===tables.auditLogs){audits.push(value);return mutation([value]);}if(race)throw Error('RESERVATION_TIME_CONFLICT');const saved={id:100+stored.length,assignedOperators:'[]',editingRequests:'[]',assignedEditingStaff:'[]',...value};stored.push(saved);return mutation([saved]);}}),
@@ -27,7 +27,7 @@ async function fixture(role='administrador',{rows=[],schedule=blocks,race=false}
   source=source.replace('import { and, eq, lt, gt, asc, sql } from "drizzle-orm";','const eq=(column,value)=>({column,value}),and=(...c)=>c,lt=eq,gt=eq,asc=x=>x,sql=()=>null;')
     .replace('import { env } from "cloudflare:workers";','const env={DB:{prepare(){throw Error("DDL forbidden")}}};')
     .replace('import { getDb } from "../../../db";','const {db,tables}=globalThis.__fixedFixture;const getDb=()=>db;')
-    .replace('import { auditLogs, editingStaff, reservations, scheduleBlocks, smtpSettings, users } from "../../../db/schema";','const {auditLogs,editingStaff,reservations,scheduleBlocks,smtpSettings,users}=tables;')
+    .replace('import { auditLogs, editingStaff, reservations, scheduleBlocks, smtpSettings, technicalStaff, users } from "../../../db/schema";','const {auditLogs,editingStaff,reservations,scheduleBlocks,smtpSettings,technicalStaff,users}=tables;')
     .replace('import { assignOperators, requiresManualAssignment } from "../../../lib/operator-roster";','const assignOperators=async()=>[{role:"SONIDISTA",name:"ASYNC_ASSIGNED",startTime:"08:30",endTime:"09:30"}],requiresManualAssignment=()=>false;')
     .replace('import { sendSmtpMail } from "../../../lib/smtp";','const sendSmtpMail=()=>{throw Error("Real mail forbidden")};')
     .replace('from "../../../lib/fixed-schedule"','from '+JSON.stringify(fixedUrl));

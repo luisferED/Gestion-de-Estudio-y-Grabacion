@@ -37,7 +37,7 @@ const rules:Rule[]=[
 const mins=(value:string)=>{const [h,m]=value.split(":").map(Number);return h*60+m};
 const time=(value:number)=>`${String(Math.floor(value/60)).padStart(2,"0")}:${String(value%60).padStart(2,"0")}`;
 const normalize=(value:string)=>value.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase().trim();
-export function requiresManualAssignment(date:string,resource:string){return resource==="exteriores"||(resource==="estudio"&&new Date(`${date}T12:00:00`).getDay()===6)}
+export function requiresManualAssignment(date:string,resource:string){return resource==="chroma"||resource==="exteriores"||(resource==="estudio"&&new Date(`${date}T12:00:00`).getDay()===6)}
 
 export async function assignOperators(date:string,resource:string,program:string,startTime:string,endTime:string,requestedRoles:string[]=[]):Promise<OperatorAssignment[]>{
   if(!date||!startTime||!endTime||!STUDIOS.includes(resource)||requiresManualAssignment(date,resource))return [];

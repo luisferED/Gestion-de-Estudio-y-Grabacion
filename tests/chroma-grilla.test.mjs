@@ -1,0 +1,129 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { build } from 'esbuild';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+
+test('Chroma lifecycle and fixed schedule on isolated D1 with all 24 migrations', async () => {
+  const bundled = await build({
+    stdin: { contents: `
+      import * as reservations from './app/api/reservations/route';
+      import * as schedule from './app/api/schedule/route';
+      import * as metrics from './app/api/metrics/route';
+      import * as operators from './app/api/operators/route';
+      import * as programs from './app/api/programs/route';
+      const routes = {reservations,schedule,metrics,operators,programs};
+      export default {fetch(request) {
+        const route = routes[new URL(request.url).pathname.slice(1)];
+        return route[request.method](request);
+      }};
+    `, resolveDir: process.cwd() },
+    bundle: true, write: false, format: 'esm', platform: 'neutral',
+    external: ['cloudflare:workers', 'node:*'],
+  });
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    modules: true, script: bundled.outputFiles[0].text,
+    compatibilityDate: '2026-07-29', compatibilityFlags: ['nodejs_compat'],
+    d1Databases: { DB: '00000000-0000-4000-8000-000000000000' },
+    bindings: { SEED_DEMO_DATA: 'true' },
+  }));
+  try {
+    const db = await mf.getD1Database('DB');
+    const manifest = JSON.parse(await readFile('tools/migrations-approved.json', 'utf8'));
+    assert.equal(Object.keys(manifest).length, 24);
+    for (const name of Object.keys(manifest).sort()) {
+      const sql = await readFile('drizzle/' + name, 'utf8');
+      const statements = name.startsWith('0021_')
+        ? sql.match(/CREATE TRIGGER[\s\S]*?END;/g)
+        : sql.replace(/^\s*--.*$/gm, '').split(';').map(s=>s.trim()).filter(Boolean);
+      for (const statement of statements) await db.prepare(statement).run();
+    }
+    await db.prepare("INSERT INTO users(email,name,program,role) VALUES ('ops@example.test','Ops','Fixture','jefe_operaciones'),('owner@example.test','Owner','Fixture','produccion'),('producer@example.test','Producer','Fixture','productor')").run();
+    await db.prepare("INSERT INTO technical_staff(name,role,active) VALUES ('ACTIVE PERSON','SONIDISTA',1),('INACTIVE PERSON','SONIDISTA',0)").run();
+    const send = async (resource, method, payload, role='jefe_operaciones', email='ops@example.test') => {
+      const response = await mf.dispatchFetch('http://fixture.test/' + resource, {
+        method, headers: {'x-ed-user-email':email,'x-ed-user-role':role,'content-type':'application/json'},
+        ...(payload ? {body:JSON.stringify(payload)} : {}),
+      });
+      return {status:response.status, data:await response.json()};
+    };
+    const expect = (response, status) => (assert.equal(response.status, status, JSON.stringify(response.data)), response.data);
+    const date = '2026-11-18';
+    const fixture = {date,startTime:'11:30',endTime:'12:00',title:'Fixture',program:'Fixture',
+      requester:'Owner',requesterEmail:'owner@example.test',locationType:'chroma',crewDetail:'SONIDISTA'};
+    const post = (values={}) => send('reservations','POST',{...fixture,...values});
+    const chroma = expect(await post({manualAssignments:[{role:'SONIDISTA',name:'ACTIVE PERSON'}]}),201);
+    assert.deepEqual(chroma.reservation.assignedOperators,[]);
+    assert.equal(chroma.emailStatus,'pendiente_configuracion');
+    for (const locationType of ['estudio','radio','exteriores'])
+      expect(await post({locationType,locationDetail:'Fixture'}),201);
+    expect(await post({startTime:'12:14',endTime:'12:45'}),409);
+    const second = expect(await post({startTime:'12:15',endTime:'12:45'}),201).reservation;
+
+    const params = 'operators?resource=chroma&roles=SONIDISTA';
+    assert.deepEqual(expect(await send(params,'GET',null,'produccion'),200).manualStaff,[]);
+    const roster = expect(await send(params,'GET',null,'productor','producer@example.test'),200);
+    assert.equal(roster.mode,'jefe_operaciones');
+    assert.deepEqual(roster.assignments,[]);
+    assert.deepEqual(roster.manualStaff.map(person=>person.name),['ACTIVE PERSON']);
+
+    const edit = {...fixture,id:chroma.reservation.id,notes:'Edited',
+      manualAssignments:[{role:'SONIDISTA',name:'ACTIVE PERSON',startTime:'06:00',endTime:'07:00'}]};
+    const unprivileged = expect(await send('reservations','PATCH',edit,'produccion','owner@example.test'),200).reservation;
+    assert.deepEqual(unprivileged.assignedOperators,[]);
+    expect(await send('reservations','PATCH',{...edit,manualAssignments:[{role:'SONIDISTA',name:'INACTIVE PERSON'}]}),400);
+    const assigned = expect(await send('reservations','PATCH',edit,'productor','producer@example.test'),200).reservation;
+    assert.equal(assigned.notes,'Edited');
+    assert.deepEqual(assigned.assignedOperators,[{name:'ACTIVE PERSON',role:'SONIDISTA',startTime:'11:30',endTime:'12:00'}]);
+    const {manualAssignments, ...noteEdit} = edit;
+    assert.deepEqual(expect(await send('reservations','PATCH',noteEdit),200).reservation.assignedOperators,assigned.assignedOperators);
+    expect(await send('reservations','PATCH',{id:assigned.id,action:'approve'},'produccion','owner@example.test'),403);
+    assert.equal(expect(await send('reservations','PATCH',{id:assigned.id,action:'approve'}),200).reservation.status,'aprobada');
+    expect(await send('reservations','PUT',{id:assigned.id,actorEmail:'ops@example.test',actualStartTime:'11:35',actualEndTime:'11:50'}),200);
+    const cancelled = expect(await send('reservations','DELETE',{id:second.id,reason:'Otro',detail:'Fixture cancellation'},'produccion','owner@example.test'),200);
+    assert.equal(cancelled.reservation.status,'cancelada');
+    assert.equal(cancelled.emailStatus,'pendiente_configuracion');
+
+    const before = expect(await send('schedule','GET'),200).blocks;
+    const fixed = before.find(block=>block.resource==='estudio'&&block.startTime==='12:00');
+    const openMidday = {locationType:'estudio',date:'2026-11-25',startTime:'12:00',endTime:'12:15'};
+    const blocked = expect(await post(openMidday),403);
+    assert.match(blocked.error,/grilla fija/i);
+    expect(await send('schedule','DELETE',{id:fixed.id}),200);
+    expect(await send('schedule','DELETE',{id:fixed.id}),200);
+    const after = expect(await send('schedule','GET'),200).blocks;
+    assert.deepEqual(after.find(block=>block.id===fixed.id),{...fixed,active:false});
+    assert.deepEqual(after.filter(block=>block.id!==fixed.id),before.filter(block=>block.id!==fixed.id));
+    expect(await post(openMidday),201);
+    expect(await post({...openMidday,date:'2026-11-26',startTime:'12:30',endTime:'12:45'}),403);
+
+    const races = await Promise.all([post({date:'2026-11-27'}),post({date:'2026-11-27'})]);
+    assert.deepEqual(races.map(response=>response.status).sort(),[201,409]);
+    const counts = await db.prepare("SELECT count(*) n FROM reservations WHERE date='2026-11-27' AND location_type='chroma'").first();
+    assert.equal(counts.n,1);
+    const report = expect(await send('metrics?month=2026-11','GET'),200);
+    assert.deepEqual(Object.keys(report.byResource).sort(),['chroma','estudio','exteriores','radio']);
+    assert.equal(report.byResource.chroma.recordingRequestedHours,1.5);
+    assert.equal(report.byResource.chroma.recordingActualHours,0.25);
+    assert.ok(Math.abs(report.byResource.chroma.recordingUtilizationPct-100/6)<1e-10);
+    assert.equal(report.byResource.chroma.cancelled,1);
+    const program = expect(await send('programs','POST',{name:'Grilla temporal',color:'#4976BA'}),201).program;
+    const chromaBlock = expect(await send('schedule','POST',{resource:'chroma',program:program.name,title:'Chroma fijo',
+      weekdays:'3',kind:'grabación',color:'#4976BA',startTime:'14:00',endTime:'15:00',
+      assignedStaff:[{name:'ACTIVE PERSON',role:'SONIDISTA'}]}),201).block;
+    expect(await post({date:'2026-11-25',startTime:'15:14',endTime:'15:45'}),403);
+    expect(await send('programs','DELETE',{id:program.id}),200);
+    const retained = expect(await send('schedule','GET'),200).blocks.find(block=>block.id===chromaBlock.id);
+    assert.deepEqual(retained,{...chromaBlock,active:false});
+    expect(await post({date:'2026-11-25',startTime:'15:14',endTime:'15:45'}),201);
+
+    const insert=()=>db.prepare("INSERT INTO reservations(title,program,location_type,date,start_time,end_time,requester,requester_email) VALUES ('Fixture','Fixture','chroma','2026-12-01','08:00','09:00','Owner','owner@example.test')").run();
+    const writes = await Promise.allSettled([insert(),insert()]);
+    assert.equal(writes.filter(result=>result.status==='fulfilled').length,1);
+    assert.match(String(writes.find(result=>result.status==='rejected')?.reason),/RESERVATION_TIME_CONFLICT/);
+    assert.equal((await db.prepare('SELECT count(*) n FROM smtp_settings').first()).n,0);
+    assert.ok((await db.prepare('SELECT count(*) n FROM audit_logs WHERE reservation_id=?').bind(assigned.id).first()).n>=4);
+  } finally {
+    await mf.dispose();
+  }
+});
