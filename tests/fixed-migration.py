@@ -6,6 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 from fixed_override_migration import apply_migration_statement
 NEW='0023_fixed_schedule_overrides.sql'
+EXCEPTIONS='0024_schedule_date_exceptions.sql'
 
 class MigrationTests(unittest.TestCase):
     def setUp(self):
@@ -24,11 +25,12 @@ class MigrationTests(unittest.TestCase):
         approved=json.loads((ROOT/'tools/migrations-approved.json').read_text())
         with closing(sqlite3.connect(dbpath)) as db:
             for file in sorted((ROOT/'drizzle').glob('*.sql')):
-                if file.name!=NEW:db.executescript(file.read_text(encoding='utf-8'))
+                if file.name not in (NEW,EXCEPTIONS):db.executescript(file.read_text(encoding='utf-8'))
             db.execute('CREATE TABLE ed_migrations(name text PRIMARY KEY,sha256 text NOT NULL)')
-            db.executemany('INSERT INTO ed_migrations VALUES (?,?)',[(n,h) for n,h in approved.items() if n!=NEW])
+            db.executemany('INSERT INTO ed_migrations VALUES (?,?)',[(n,h) for n,h in approved.items() if n not in (NEW,EXCEPTIONS)])
             db.execute("INSERT INTO reservations(title,program,location_type,date,start_time,end_time,requester,requester_email) VALUES ('PRESERVE','TEST','radio','2026-11-18','08:00','09:00','F','fixture@example.test')")
             db.execute("INSERT INTO auth_sessions(token,user_email,expires_at,id_token_hint,end_session_endpoint) VALUES ('KEEP','fixture@example.test','2099-01-01','KEEP_HINT','https://fixture.invalid/logout')")
+            db.execute("INSERT INTO schedule_blocks(program,title,start_time,end_time,kind,color) VALUES ('BULLA','BULLA','15:00','16:00','grabacion','#4976BA')")
             if manual:db.execute('ALTER TABLE reservations ADD COLUMN fixed_override '+manual)
             if manual=='integer DEFAULT false NOT NULL':db.execute('UPDATE reservations SET fixed_override=1')
             db.commit()
@@ -43,7 +45,8 @@ class MigrationTests(unittest.TestCase):
         with closing(sqlite3.connect(dbpath)) as db:
             self.assertEqual(db.execute('SELECT '+','.join('"'+c+'"' for c in columns)+' FROM reservations').fetchall(),before)
             self.assertEqual(db.execute('SELECT fixed_override FROM reservations').fetchall(),[(0,)])
-            self.assertEqual(db.execute('SELECT count(*) FROM ed_migrations').fetchone()[0],24)
+            self.assertEqual(db.execute('SELECT count(*) FROM ed_migrations').fetchone()[0],25)
+            self.assertEqual(db.execute('SELECT title,weekdays,active,date_exceptions FROM schedule_blocks').fetchone(),('BULLA','1,2,3,4,5',1,'{}'))
             self.assertEqual(db.execute('SELECT id_token_hint FROM auth_sessions').fetchone()[0],'KEEP_HINT')
             self.assertEqual(db.execute("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'reservations_no_overlap_%'").fetchone()[0],2)
         self.assertTrue(list((project/'backups').glob('before-migration-*.sqlite')))

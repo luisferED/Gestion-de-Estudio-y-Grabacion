@@ -86,6 +86,7 @@ export const scheduleBlocks = sqliteTable("schedule_blocks", {
   active: integer("active", { mode:"boolean" }).notNull().default(true),
   resource: text("resource").notNull().default("estudio"),
   assignedStaff: text("assigned_staff").notNull().default("[]"),
+  dateExceptions: text("date_exceptions", { mode:"json" }).$type<import("../lib/fixed-schedule").FixedDateExceptions>().notNull().default({}),
 });
 
 export const inventoryItems = sqliteTable("inventory_items", {

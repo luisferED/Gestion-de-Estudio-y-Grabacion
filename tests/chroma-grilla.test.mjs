@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 
-test('Chroma lifecycle and fixed schedule on isolated D1 with all 24 migrations', async () => {
+test('Chroma lifecycle and fixed-date exceptions on isolated D1 with approved migrations', async () => {
   const bundled = await build({
     stdin: { contents: `
       import * as reservations from './app/api/reservations/route';
@@ -30,7 +30,7 @@ test('Chroma lifecycle and fixed schedule on isolated D1 with all 24 migrations'
   try {
     const db = await mf.getD1Database('DB');
     const manifest = JSON.parse(await readFile('tools/migrations-approved.json', 'utf8'));
-    assert.equal(Object.keys(manifest).length, 24);
+    assert.equal(Object.keys(manifest).length, 25);
     for (const name of Object.keys(manifest).sort()) {
       const sql = await readFile('drizzle/' + name, 'utf8');
       const statements = name.startsWith('0021_')
@@ -116,6 +116,38 @@ test('Chroma lifecycle and fixed schedule on isolated D1 with all 24 migrations'
     const retained = expect(await send('schedule','GET'),200).blocks.find(block=>block.id===chromaBlock.id);
     assert.deepEqual(retained,{...chromaBlock,active:false});
     expect(await post({date:'2026-11-25',startTime:'15:14',endTime:'15:45'}),201);
+
+    const createFixed=title=>send('schedule','POST',{resource:'estudio',program:title,title,weekdays:'1,2,3,4,5',
+      kind:'grabacion',color:'#4976BA',startTime:title==='BULLA'?'15:00':'17:00',endTime:title==='BULLA'?'16:00':'18:00'});
+    const bulla=expect(await createFixed('BULLA'),201).block;
+    const other=expect(await createFixed('ON'),201).block;
+    const wednesday='2026-12-09';
+    const change=(action,date=wednesday,role='jefe_operaciones')=>send('schedule','PATCH',{id:bulla.id,action,date},role);
+    const bookBulla=(date,startTime='15:00',endTime='15:30')=>post({locationType:'estudio',date,startTime,endTime});
+    for(const role of ['produccion','productor','jefe_produccion','visor',''])expect(await change('omit',wednesday,role),403);
+    expect(await change('omit','2026-02-30'),400);
+    expect(await change('omit','2026-12-12'),409);
+    expect(await bookBulla(wednesday),403);
+    assert.deepEqual(expect(await change('omit'),200).block,{...bulla,dateExceptions:{[wednesday]:'omit'}});
+    for(const date of ['2026-12-08','2026-12-10','2026-12-16'])expect(await bookBulla(date),403);
+    expect(await post({locationType:'estudio',date:wednesday,startTime:'17:00',endTime:'17:30'}),403);
+    expect(await bookBulla(wednesday),201);
+    expect(await change('restore'),409);
+    assert.deepEqual(expect(await send('schedule','GET'),200).blocks.find(block=>block.id===other.id),other);
+
+    const from='2026-12-16', following='2026-12-23';
+    expect(await change('omit-weekday',from,'administrador'),200);
+    expect(await bookBulla('2026-12-02'),403);
+    expect(await bookBulla('2026-12-17'),403);
+    expect(await change('restore',following),200);
+    expect(await bookBulla(following),403);
+    expect(await bookBulla('2026-12-30'),201);
+    // The original block and its 15-minute buffer remain on a restored date.
+    expect(await bookBulla(following,'16:14','16:15'),403);
+    expect(await bookBulla(following,'16:15','16:45'),201);
+    const restored=expect(await send('schedule','GET'),200).blocks.find(block=>block.id===bulla.id);
+    expect(await send('schedule','PATCH',{...restored,title:'BULLA EDITADO',dateExceptions:{}}),200);
+    assert.deepEqual(expect(await send('schedule','GET'),200).blocks.find(block=>block.id===bulla.id).dateExceptions,restored.dateExceptions);
 
     const insert=()=>db.prepare("INSERT INTO reservations(title,program,location_type,date,start_time,end_time,requester,requester_email) VALUES ('Fixture','Fixture','chroma','2026-12-01','08:00','09:00','Owner','owner@example.test')").run();
     const writes = await Promise.allSettled([insert(),insert()]);

@@ -22,5 +22,6 @@
   "0020_auth_and_duty_updates.sql": "519119ade824814f1228da3c40a2346b5a2efdf8de47984d49b23429e0b8a7ed",
   "0021_reservation_concurrency.sql": "74ed2862e684714a60d5b2aeb47a280199c8d1dd5bd49cfba76347b30d93ca34",
   "0022_oidc_logout_context.sql": "08b071ff25783a49c9cae48c136c80b718824d9761e93633cfb18d3e64ba7765",
-  "0023_fixed_schedule_overrides.sql": "47213f1694964551c30dec3fa82ca0f6fb85327627d64381755feb0a2a029280"
+  "0023_fixed_schedule_overrides.sql": "47213f1694964551c30dec3fa82ca0f6fb85327627d64381755feb0a2a029280",
+  "0024_schedule_date_exceptions.sql": "1388f12920c9c19e49eb5551843e11ae9e574c673e324b5c474053653f1bc730"
 }

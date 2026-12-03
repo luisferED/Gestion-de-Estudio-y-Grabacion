@@ -147,9 +147,31 @@ test('rendered weekly calendar hides and restores fixed blocks only on the affec
     .replace('from "react"','from '+JSON.stringify(import.meta.resolve('react')))
     .replace('import {appFetch as fetch,appPath} from "../lib/app-path";','const fetch=()=>{throw Error("No network")},appPath=x=>x;')
     .replace('from "../lib/fixed-schedule"','from '+JSON.stringify(fixedUrl));
-  const js=ts.transpileModule(source+'\nexport {Schedule};',{compilerOptions}).outputText.replace(/from "react\/jsx-runtime"/g,'from '+JSON.stringify(import.meta.resolve('react/jsx-runtime')));
-  const {Schedule}=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+  const js=ts.transpileModule(source+'\nexport {Schedule,EventBlock,FixedOccurrenceEditor};',{compilerOptions}).outputText.replace(/from "react\/jsx-runtime"/g,'from '+JSON.stringify(import.meta.resolve('react/jsx-runtime')));
+  const {Schedule,EventBlock,FixedOccurrenceEditor}=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
   const render=status=>renderToStaticMarkup(React.createElement(Schedule,{days:[new Date('2026-11-18T12:00:00-04:00')],fixed:blocks.map(b=>({...b,start:b.startTime,end:b.endTime})),reservations:[{id:1,...payload,color:'#123456',status,fixedOverride:true}],onEdit(){}}));
   assert.ok(!render('aprobada').includes('FIXED_FIRST'));
   assert.ok(render('cancelada').includes('FIXED_FIRST'));assert.ok(render('denegada').includes('FIXED_SECOND'));
+
+  const day=new Date(2026,11,9,12),date='2026-12-09';
+  const bulla={...blocks[0],title:'BULLA',program:'BULLA',weekdays:'1,2,3,4,5',color:'#4976BA'};
+  const props={days:[day],fixed:[bulla],reservations:[],onEdit(){}};
+  function findEvent(element){
+    if(element.type===EventBlock)return element;
+    return React.Children.toArray(element.props?.children).filter(React.isValidElement).map(findEvent).find(Boolean);
+  }
+  assert.equal(EventBlock(findEvent(Schedule(props)).props).props.onClick,undefined);
+  let selection;
+  const editable=EventBlock(findEvent(Schedule({...props,onEditFixed:(event,date)=>{selection={event,date}}})).props);
+  assert.equal(editable.props.role,'button');
+  assert.equal(editable.props.style.cursor,'pointer');
+  editable.props.onClick();
+  assert.equal(selection.event.id,bulla.id);
+  assert.equal(selection.date,date);
+  const modal=renderToStaticMarkup(React.createElement(FixedOccurrenceEditor,{block:selection.event,date:selection.date,onSave(){},onClose(){}}));
+  assert.match(modal,/role="dialog"/);
+  assert.match(modal,/BULLA/);
+  assert.match(modal,/miércoles, 9 de diciembre de 2026/i);
+  for(const label of ['Quitar únicamente la fecha seleccionada','Quitar ese día de la semana en adelante','Desactivar toda la programación recurrente'])assert.ok(modal.includes(label));
+  assert.ok(!renderToStaticMarkup(React.createElement(Schedule,{...props,fixed:[{...bulla,dateExceptions:{[date]:'omit'}}]})).includes('BULLA'));
 });

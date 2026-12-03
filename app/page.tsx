@@ -4,14 +4,14 @@ import { useEffect, useMemo, useState } from "react";
 import "./form-additions.css";
 import {useAuth} from "./auth-context";
 import {appFetch as fetch,appPath} from "../lib/app-path";
-import {canOverwriteFixed as canOverwriteFixedRole, fixedBlocksForBooking, visibleFixedBlocks} from "../lib/fixed-schedule";
+import {canOverwriteFixed as canOverwriteFixedRole, canEditFixed, fixedBlocksForBooking, fixedOccursOn, fixedRunsOn, visibleFixedBlocks, type FixedDateExceptions} from "../lib/fixed-schedule";
 
 type OperatorAssignment={name:string;role:string;startTime:string;endTime:string};
-type Event = { id?: number; title: string; program: string; requestingArea?:string; locationType?: string; usageCategory?:string; locationDetail?:string; date?: string; startTime?: string; endTime?: string; start?: string; end?: string; color: string; kind?: string; weekdays?:string; resource?:string; requester?: string; requesterEmail?:string; requesterPhone?:string; crew?:number; crewDetail?:string; assignedOperators?:OperatorAssignment[]; editingRequests?:string[];assignedEditingStaff?:{role:string;name:string}[]; equipment?:string; requirements?:string; notes?:string; status?:string; sameDayCancellation?:boolean; actualStartTime?:string; actualEndTime?:string;delayMinutes?:number;delayReason?:string;soundSetPeople?:number;soundMicrophones?:number;soundInstrumentLines?:number;soundOwnSystem?:boolean;approvalBy?:string;denialReason?:string;fixedOverride?:boolean };
+type Event = { id?: number; title: string; program: string; requestingArea?:string; locationType?: string; usageCategory?:string; locationDetail?:string; date?: string; startTime?: string; endTime?: string; start?: string; end?: string; color: string; kind?: string; weekdays?:string; resource?:string; requester?: string; requesterEmail?:string; requesterPhone?:string; crew?:number; crewDetail?:string; assignedOperators?:OperatorAssignment[]; editingRequests?:string[];assignedEditingStaff?:{role:string;name:string}[]; equipment?:string; requirements?:string; notes?:string; status?:string; sameDayCancellation?:boolean; actualStartTime?:string; actualEndTime?:string;delayMinutes?:number;delayReason?:string;soundSetPeople?:number;soundMicrophones?:number;soundInstrumentLines?:number;soundOwnSystem?:boolean;approvalBy?:string;denialReason?:string;fixedOverride?:boolean;dateExceptions?:FixedDateExceptions };
 type User = { id:number; email:string; name:string; program:string; role:string; active:boolean };
 type Log = {id:number;reservationId:number;action:string;actorEmail:string;actorName:string;changes:string;createdAt:string};
 type Program={id:number;name:string;color:string;logoData:string;active:boolean};
-type Block={id:number;program:string;title:string;startTime:string;endTime:string;kind:string;color:string;weekdays:string;resource:string;active:boolean};
+type Block={id:number;program:string;title:string;startTime:string;endTime:string;kind:string;color:string;weekdays:string;resource:string;active:boolean;dateExceptions?:FixedDateExceptions};
 type InventoryItem={id:number;name:string;category:string;stock:number|null;unit:string;active:boolean};
 type StaffMember={id:number;name:string;role:string;studios:string;active:boolean};
 type EditingMember={id:number;name:string;role:string;active:boolean};
@@ -39,7 +39,6 @@ export default function Home() {
   const [view, setView] = useState<"día"|"semana"|"mes">("semana");
   const [cursor, setCursor] = useState(new Date());
   const [reservations, setReservations] = useState<Event[]>([]);
-  const [fixed, setFixed] = useState<Event[]>([]);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState(false);
   const [toast, setToast] = useState("");
@@ -56,6 +55,9 @@ export default function Home() {
   const [metricMonth,setMetricMonth]=useState(new Date().toISOString().slice(0,7));
   const [programs,setPrograms]=useState<Program[]>([]);
   const [blocks,setBlocks]=useState<Block[]>([]);
+  const [fixedSelection,setFixedSelection]=useState<{id:number;date:string}|null>(null);
+  const [restoreOpen,setRestoreOpen]=useState(false);
+  const fixed=blocks.filter(block=>block.active);
   const [operationsOpen,setOperationsOpen]=useState(false);
   const [formLocation,setFormLocation]=useState<"estudio"|"exteriores"|"radio"|"chroma">("estudio");
   const [formUsage,setFormUsage]=useState("grabaci\u00f3n");
@@ -99,7 +101,7 @@ export default function Home() {
       if (!res.ok) throw new Error(data.error);
       setReservations(data.reservations);
       const ur=await fetch("/api/users"); if(ur.ok)setUsers((await ur.json()).users);
-      const [pr,sr,ir,tr,er]=await Promise.all([fetch("/api/programs"),fetch("/api/schedule"),fetch("/api/inventory"),fetch("/api/staff"),fetch("/api/editing-staff")]);if(pr.ok)setPrograms((await pr.json()).programs);if(ir.ok)setInventory((await ir.json()).items);if(tr.ok)setStaff((await tr.json()).staff);if(er.ok)setEditingStaff((await er.json()).staff);if(sr.ok){const b=(await sr.json()).blocks;setBlocks(b);setFixed(b.filter((x:Block)=>x.active).map((x:Block)=>({...x,start:x.startTime,end:x.endTime})))}
+      const [pr,sr,ir,tr,er]=await Promise.all([fetch("/api/programs"),fetch("/api/schedule"),fetch("/api/inventory"),fetch("/api/staff"),fetch("/api/editing-staff")]);if(pr.ok)setPrograms((await pr.json()).programs);if(ir.ok)setInventory((await ir.json()).items);if(tr.ok)setStaff((await tr.json()).staff);if(er.ok)setEditingStaff((await er.json()).staff);if(sr.ok)setBlocks((await sr.json()).blocks)
     } catch { setError("No se pudo cargar la agenda. Intente nuevamente."); }
     finally { setLoading(false); }
   }
@@ -149,17 +151,31 @@ export default function Home() {
   async function logoData(file:File){if(!file.type.startsWith("image/"))throw new Error("Seleccione una imagen válida.");return await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(new Error("No se pudo leer la imagen."));reader.onload=()=>{const img=new Image();img.onerror=()=>reject(new Error("El archivo no es una imagen válida."));img.onload=()=>{const size=256,canvas=document.createElement("canvas");canvas.width=size;canvas.height=size;const ctx=canvas.getContext("2d")!;ctx.clearRect(0,0,size,size);const scale=Math.min(size/img.width,size/img.height),w=img.width*scale,h=img.height*scale;ctx.drawImage(img,(size-w)/2,(size-h)/2,w,h);resolve(canvas.toDataURL("image/webp",.82))};img.src=String(reader.result)};reader.readAsDataURL(file)})}
   async function updateProgramLogo(program:Program,file?:File){if(!file)return;try{const data=await logoData(file);const r=await fetch("/api/programs",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({...program,logoData:data})});const d=await r.json();if(!r.ok)throw new Error(d.error);setPrograms(programs.map(p=>p.id===program.id?d.program:p));setToast(`Logo de ${program.name} actualizado.`)}catch(e){setError(e instanceof Error?e.message:"No se pudo subir el logo.")}}
   async function updateProgram(program:Program,changes:Partial<Program>){const next={...program,...changes};const r=await fetch("/api/programs",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(next)});const d=await r.json();if(r.ok)setPrograms(programs.map(p=>p.id===program.id?d.program:p));else setError(d.error)}
-  async function updateBlock(block:Block,changes:Partial<Block>){const next={...block,...changes};const r=await fetch("/api/schedule",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(next)});if(r.ok){setBlocks(blocks.map(b=>b.id===block.id?next:b));setFixed(blocks.map(b=>b.id===block.id?next:b).filter(b=>b.active).map(b=>({...b,start:b.startTime,end:b.endTime})))} }
+  async function updateBlock(block:Block,changes:Partial<Block>){const next={...block,...changes};const r=await fetch("/api/schedule",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(next)});if(r.ok){const {block:saved}=await r.json();setBlocks(current=>current.map(b=>b.id===block.id?saved:b))} }
   async function updateInventory(item:InventoryItem,changes:Partial<InventoryItem>){const next={...item,...changes};const r=await fetch("/api/inventory",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(next)});if(r.ok)setInventory(inventory.map(i=>i.id===item.id?next:i))}
-  async function deactivateBlock(block:Block){
-    if(!window.confirm(`¿Desactivar “${block.title}” en la grilla fija?`))return;
+  async function deactivateBlock(block:Block, confirm=true){
+    if(confirm&&!window.confirm(`¿Desactivar “${block.title}” en la grilla fija?`))return;
     const response=await fetch("/api/schedule",{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:block.id})});
-    if(!response.ok){window.alert("No se pudo desactivar el bloque.");return;}
+    if(!response.ok){if(confirm)window.alert("No se pudo desactivar el bloque.");else throw Error("No se pudo desactivar el bloque.");return;}
     setBlocks(current=>current.map(item=>item.id===block.id?{...item,active:false}:item));
-    setFixed(current=>current.filter(item=>item.id!==block.id));
   }
   const fixedOverlapBlocks=formStart<formEnd?fixedBlocksForBooking(blocks,{date:formDate,locationType:formLocation,startTime:formStart,endTime:formEnd,usageCategory:formLocation==="estudio"?(formArea==="TALENTO HUMANO"?"actividades internas":formUsage):"grabacion"}):[];
   const shownReservations=reservations.filter(r=>r.locationType===resource),isAdminUser=Boolean(user&&["administrador","jefe_operaciones"].includes(user.role)),isProducerUser=user?.role==="productor",isProductionChief=user?.role==="jefe_produccion",canOverwriteFixed=canOverwriteFixedRole(user?.role),canPurge=user?.role==="administrador",isOperatorUser=Boolean(user?.role==="operador"),canApprove=Boolean(user&&["productor","jefe_produccion","administrador","jefe_operaciones"].includes(user.role)),canRequest=Boolean(user&&["produccion","productor","jefe_produccion","editor","administrador","jefe_operaciones"].includes(user.role)),canEditingAssign=Boolean(user&&["editor","productor","administrador","jefe_operaciones"].includes(user.role)),canAssignManualOperators=isAdminUser||isProducerUser,canOperate=isAdminUser||isOperatorUser;
+
+  const agendaDays=view==="día"?[cursor]:view==="semana"?Array.from({length:7},(_,i)=>addDays(range.from,i)):[];
+  const resourceBlocks=fixed.filter(block=>block.resource===resource);
+  const editableFixed=canEditFixed(user?.role);
+  const omitted=editableFixed?agendaDays.flatMap(day=>resourceBlocks
+    .filter(block=>fixedOccursOn(block,iso(day))&&!fixedRunsOn(block,iso(day)))
+    .map(block=>({block,date:iso(day)}))):[];
+  const selectedFixed=fixedSelection&&blocks.find(block=>block.id===fixedSelection.id);
+  async function saveFixedOccurrence(block:Block,date:string,action:FixedAction){
+    if(action==="deactivate"){await deactivateBlock(block,false);return;}
+    const response=await fetch("/api/schedule",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:block.id,date,action})});
+    const result=await response.json();
+    if(!response.ok)throw Error(result.error||"No se pudo actualizar la fecha.");
+    setBlocks(current=>current.map(item=>item.id===block.id?result.block:item));
+  }
 
   return <main>
     <header className="topbar">
@@ -178,14 +194,19 @@ export default function Home() {
       <div className="resource-tabs"><button className={resource==="estudio"?"active":""} onClick={()=>setResource("estudio")}>Estudio II · TV</button><button className={resource==="radio"?"active":""} onClick={()=>setResource("radio")}>Estudio I · Radio</button><button className={resource==="exteriores"?"active":""} onClick={()=>setResource("exteriores")}>Exteriores</button><button className={resource==="chroma"?"active":""} onClick={()=>setResource("chroma")}>Chroma</button><span>La disponibilidad se valida por separado</span></div>
       <div className="content">
           <section className="calendar-card agenda-card">
-          {loading ? <div className="empty">Cargando agenda…</div> : view === "mes" ? <MonthView cursor={cursor} reservations={shownReservations}/> : <Schedule days={view==="día"?[cursor]:Array.from({length:7},(_,i)=>addDays(range.from,i))} reservations={shownReservations} fixed={fixed.filter(f=>(f as Event&{resource?:string}).resource===resource)} onEdit={(event)=>{const roles=(event.crewDetail||"").split(",").map(v=>v.trim()).filter(Boolean);setEditing(event);setCrewCount(roles.length);setRequestedRoles(roles);setRequestedEditingRoles(event.editingRequests||[]);setEditingAssignments(Object.fromEntries((event.assignedEditingStaff||[]).map(a=>[a.role,a.name])));setManualNames(Object.fromEntries((event.assignedOperators||[]).map(a=>[a.role,a.name])));setFormLocation(event.locationType as "estudio"|"exteriores"|"radio"|"chroma");setFormDate(event.date||iso(cursor));setFormUsage(event.usageCategory||"grabaci\u00f3n");setFormStart(event.startTime||"");setFormEnd(event.endTime||"");setFormProgram(event.program);setSoundOwnSystem(Boolean(event.soundOwnSystem));setOperatorAssignments(event.assignedOperators||[]);setError("");setModal(true)}}/>}
+          {loading ? <div className="empty">Cargando agenda…</div> : view === "mes" ? <MonthView cursor={cursor} reservations={shownReservations}/> : <Schedule days={agendaDays} reservations={shownReservations} fixed={resourceBlocks} onEditFixed={editableFixed?(event,date)=>{if(event.id)setFixedSelection({id:event.id,date});}:undefined} onEdit={(event)=>{const roles=(event.crewDetail||"").split(",").map(v=>v.trim()).filter(Boolean);setEditing(event);setCrewCount(roles.length);setRequestedRoles(roles);setRequestedEditingRoles(event.editingRequests||[]);setEditingAssignments(Object.fromEntries((event.assignedEditingStaff||[]).map(a=>[a.role,a.name])));setManualNames(Object.fromEntries((event.assignedOperators||[]).map(a=>[a.role,a.name])));setFormLocation(event.locationType as "estudio"|"exteriores"|"radio"|"chroma");setFormDate(event.date||iso(cursor));setFormUsage(event.usageCategory||"grabaci\u00f3n");setFormStart(event.startTime||"");setFormEnd(event.endTime||"");setFormProgram(event.program);setSoundOwnSystem(Boolean(event.soundOwnSystem));setOperatorAssignments(event.assignedOperators||[]);setError("");setModal(true)}}/>}
         </section>
         <aside>
-        <div className="side-card"><p className="eyebrow">ESPACIOS DE HOY</p><Availability reservations={reservations} fixed={fixed}/></div>
+        <div className="side-card"><p className="eyebrow">ESPACIOS DE HOY</p><Availability reservations={reservations} fixed={fixed}/>{omitted.length>0&&<button type="button" onClick={()=>setRestoreOpen(true)}>Restaurar fecha omitida</button>}</div>
           <div className="help"><b>¿Necesita apoyo?</b><p>Coordine requerimientos técnicos y personal con Operaciones.</p><div className="contact-links"><a href="mailto:operaciones@eldeber.com.bo?subject=Consulta%20Gestión%20de%20Grabaciones">Enviar correo</a><a href="https://wa.me/?text=Consulta%20sobre%20Gestión%20de%20Grabaciones%20ED" target="_blank" rel="noreferrer">Escribir por WhatsApp</a></div></div>
         </aside>
       </div>
     </section>
+    {editableFixed&&restoreOpen&&!selectedFixed&&<div className="overlay"><section className="modal" role="dialog" aria-modal="true" aria-label="Fechas omitidas">
+      <h2>Fechas omitidas</h2><ul>{omitted.map(({block,date})=><li key={`${block.id}-${date}`}><button type="button" onClick={()=>{setRestoreOpen(false);setFixedSelection({id:block.id,date});}}>{block.title} · {date}</button></li>)}</ul>
+      <div className="actions"><button type="button" onClick={()=>setRestoreOpen(false)}>Cerrar</button></div>
+    </section></div>}
+    {editableFixed&&selectedFixed&&fixedSelection&&<FixedOccurrenceEditor block={selectedFixed} date={fixedSelection.date} onClose={()=>setFixedSelection(null)} onSave={saveFixedOccurrence}/>}
     {modal && <div className="overlay" onMouseDown={(e)=>{if(e.target===e.currentTarget)setModal(false)}}><div className="modal">
       <button className="close" onClick={()=>{setModal(false);setEditing(null)}}>×</button><p className="eyebrow">{editing?"EDITAR SOLICITUD":"NUEVA SOLICITUD"}</p><h2>{editing?editing.title:"Programar una grabación"}</h2><p className="sub">{editing?"Todos los cambios quedarán registrados.":"Los cruces de horario se validan antes de confirmar."}</p>
       <form onSubmit={submit} onChange={e=>{const input=e.target;if(input instanceof HTMLInputElement&&input.name==="crewRoles")setRequestedRoles(new FormData(e.currentTarget).getAll("crewRoles").map(String))}} key={editing?.id||"new"}>
@@ -239,11 +260,44 @@ export default function Home() {
   </main>
 }
 
-function Schedule({days,reservations,fixed,onEdit}:{days:Date[];reservations:Event[];fixed:Event[];onEdit:(event:Event)=>void}) {
-  const hours=Array.from({length:17},(_,i)=>i+6); const now=iso(new Date());
-  return <div className="schedule" style={{"--cols":days.length} as React.CSSProperties}><div className="head blank"/>{days.map(d=><div className={`head ${iso(d)===now?"current":""}`} key={iso(d)}><span>{DAYS[(d.getDay()+6)%7]}</span><b>{d.getDate()}</b></div>)}<div className="times">{hours.map(h=><span key={h}>{String(h).padStart(2,"0")}:00</span>)}</div>{days.map(d=>{const dayReservations=reservations.filter(r=>r.date===iso(d)),dayFixed=visibleFixedBlocks(fixed.filter(e=>(e.weekdays||"1,2,3,4,5").split(",").includes(String(d.getDay()))),dayReservations,iso(d));return <div className="day-column" key={iso(d)}>{hours.map(h=><i key={h} style={{top:`${(h-6)*64}px`}}/>)}{dayFixed.map((e,i)=><EventBlock key={`f${i}`} event={{...e,startTime:e.start,endTime:e.end}} fixed/>)}{dayFixed.filter(e=>normalized(e.kind||"").includes("GRABACION")).map((e,i)=><BufferBlock key={`fb${i}`} end={e.endTime||e.end||""}/>)}{dayReservations.map(r=><EventBlock key={r.id} event={r} onEdit={onEdit}/>)}{dayReservations.filter(r=>!["cancelada","denegada"].includes(r.status||"")&&normalized(r.usageCategory||"GRABACION")==="GRABACION").map(r=><BufferBlock key={`rb${r.id}`} end={r.endTime||""}/>)}</div>})}</div>
+type FixedAction="omit"|"omit-weekday"|"deactivate"|"restore";
+function FixedOccurrenceEditor({block,date,onClose,onSave}:{block:Block;date:string;onClose:()=>void;onSave:(block:Block,date:string,action:FixedAction)=>Promise<void>}){
+  const omitted=!fixedRunsOn(block,date);
+  const [action,setAction]=useState<FixedAction>(omitted?"restore":"omit");
+  const [saving,setSaving]=useState(false);
+  const [error,setError]=useState("");
+  const dateLabel=(day:string)=>new Intl.DateTimeFormat("es-BO",{dateStyle:"full",timeZone:"UTC"}).format(new Date(`${day}T12:00:00Z`));
+  const weekdayNames=["domingo","lunes","martes","miércoles","jueves","viernes","sábado"];
+  const frequency=block.weekdays.split(",").map(day=>weekdayNames[Number(day)]).filter(Boolean).join(", ");
+  const nextDate=new Date(`${date}T12:00:00Z`);
+  nextDate.setUTCDate(nextDate.getUTCDate()+7);
+  async function submit(e:React.FormEvent){
+    e.preventDefault();setSaving(true);setError("");
+    try{await onSave(block,date,action);onClose();}
+    catch(err){setError(err instanceof Error?err.message:"No se pudo guardar el cambio.");}
+    finally{setSaving(false);}
+  }
+  return <div className="overlay"><form className="modal" role="dialog" aria-modal="true" aria-labelledby="fixed-edit-title" onSubmit={submit}>
+    <h2 id="fixed-edit-title">{block.title}</h2>
+    <p className="sub">{dateLabel(date)} · {block.startTime}–{block.endTime}</p>
+    {!omitted&&<div className="form-grid"><label className="wide">Alcance del cambio<select value={action} onChange={e=>setAction(e.target.value as FixedAction)}>
+      <option value="omit">Quitar únicamente la fecha seleccionada</option>
+      <option value="omit-weekday">Quitar ese día de la semana en adelante</option>
+      <option value="deactivate">Desactivar toda la programación recurrente</option>
+    </select></label></div>}
+    <p aria-live="polite">{action==="deactivate"?`Se ocultarán todas las fechas de esta programación recurrente: ${frequency}. Se conservará el bloque para reactivarlo.`:
+      action==="omit-weekday"?`Se omitirán el ${dateLabel(date)}, el ${dateLabel(nextDate.toISOString().slice(0,10))} y el mismo día de cada semana a partir de entonces, salvo fechas restauradas explícitamente.`:
+      `${omitted?"Se restaurará":"Se omitirá"} únicamente el ${dateLabel(date)}.`}</p>
+    {error&&<div className="form-error" role="alert">{error}</div>}
+    <div className="actions"><button type="button" onClick={onClose} disabled={saving}>Cancelar</button><button className="primary" disabled={saving}>{omitted?"Restaurar fecha":"Confirmar cambio"}</button></div>
+  </form></div>;
 }
-function EventBlock({event,fixed=false,onEdit}:{event:Event;fixed?:boolean;onEdit?:(event:Event)=>void}) { const [sh,sm]=(event.startTime||"06:00").split(":").map(Number); const [eh,em]=(event.endTime||"07:00").split(":").map(Number); const top=((sh-6)*60+sm)*(64/60); const height=Math.max(28,((eh-sh)*60+em-sm)*(64/60)-4),ghost=event.status==="cancelada",denied=event.status==="denegada",pending=event.status==="pendiente",completed=event.status==="completada",delayed=event.status==="retrasada",overridesFixed=Boolean(event.fixedOverride); return <div className={`event ${fixed?"fixed":"booking"} ${ghost?"cancelled-ghost":""} ${denied?"denied-event":""} ${pending?"pending-event":""} ${completed?"completed-event":""} ${delayed?"delayed":""} ${overridesFixed?"fixed-override-event":""}`} onClick={()=>!fixed&&!ghost&&onEdit?.(event)} style={{top,height,background:ghost||denied?"#b9413b":pending?"#c88716":completed?"#238557":event.color,cursor:fixed||ghost?"default":"pointer"}} title={`${event.title} · ${event.startTime}–${event.endTime}${overridesFixed?" · SOBRESCRIBE GRILLA FIJA":""}${ghost?" · CANCELADA":denied?` · DENEGADA${event.denialReason?` · ${event.denialReason}`:""}`:pending?" · PENDIENTE DE APROBACIÓN":completed?` · FINALIZADA · Uso real ${event.actualStartTime||event.startTime}–${event.actualEndTime||event.endTime}`:delayed?` · RETRASO ${event.delayMinutes} min`:fixed?"":" · Clic para editar"}`}><b>{ghost?"CANCELADA · ":denied?"DENEGADA · ":pending?"PENDIENTE · ":completed?"FINALIZADA · ":delayed?"RETRASADA · ":overridesFixed?"SOBRESCRIBE GRILLA · ":""}{event.title}</b><span>{event.startTime}–{event.endTime}{completed?` · Real ${event.actualStartTime||event.startTime}–${event.actualEndTime||event.endTime}`:delayed&&event.delayMinutes?` · +${event.delayMinutes} min`:""}</span></div> }
+
+function Schedule({days,reservations,fixed,onEdit,onEditFixed}:{days:Date[];reservations:Event[];fixed:Event[];onEdit:(event:Event)=>void;onEditFixed?:(event:Event,date:string)=>void}) {
+  const hours=Array.from({length:17},(_,i)=>i+6); const now=iso(new Date());
+  return <div className="schedule" style={{"--cols":days.length} as React.CSSProperties}><div className="head blank"/>{days.map(d=><div className={`head ${iso(d)===now?"current":""}`} key={iso(d)}><span>{DAYS[(d.getDay()+6)%7]}</span><b>{d.getDate()}</b></div>)}<div className="times">{hours.map(h=><span key={h}>{String(h).padStart(2,"0")}:00</span>)}</div>{days.map(d=>{const dayReservations=reservations.filter(r=>r.date===iso(d)),dayFixed=visibleFixedBlocks(fixed,dayReservations,iso(d));return <div className="day-column" key={iso(d)}>{hours.map(h=><i key={h} style={{top:`${(h-6)*64}px`}}/>)}{dayFixed.map((e,i)=><EventBlock key={`f${i}`} event={{...e,startTime:e.startTime||e.start,endTime:e.endTime||e.end}} fixed onEdit={onEditFixed?event=>onEditFixed(event,iso(d)):undefined}/>)}{dayFixed.filter(e=>normalized(e.kind||"").includes("GRABACION")).map((e,i)=><BufferBlock key={`fb${i}`} end={e.endTime||e.end||""}/>)}{dayReservations.map(r=><EventBlock key={r.id} event={r} onEdit={onEdit}/>)}{dayReservations.filter(r=>!["cancelada","denegada"].includes(r.status||"")&&normalized(r.usageCategory||"GRABACION")==="GRABACION").map(r=><BufferBlock key={`rb${r.id}`} end={r.endTime||""}/>)}</div>})}</div>
+}
+function EventBlock({event,fixed=false,onEdit}:{event:Event;fixed?:boolean;onEdit?:(event:Event)=>void}) { const [sh,sm]=(event.startTime||"06:00").split(":").map(Number); const [eh,em]=(event.endTime||"07:00").split(":").map(Number); const top=((sh-6)*60+sm)*(64/60); const height=Math.max(28,((eh-sh)*60+em-sm)*(64/60)-4),ghost=event.status==="cancelada",denied=event.status==="denegada",pending=event.status==="pendiente",completed=event.status==="completada",delayed=event.status==="retrasada",overridesFixed=Boolean(event.fixedOverride),editable=Boolean(onEdit&&!ghost); return <div className={`event ${fixed?"fixed":"booking"} ${ghost?"cancelled-ghost":""} ${denied?"denied-event":""} ${pending?"pending-event":""} ${completed?"completed-event":""} ${delayed?"delayed":""} ${overridesFixed?"fixed-override-event":""}`} role={fixed&&editable?"button":undefined} tabIndex={fixed&&editable?0:undefined} onClick={editable?()=>onEdit?.(event):undefined} onKeyDown={fixed&&editable?e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();onEdit?.(event);}}:undefined} style={{top,height,background:ghost||denied?"#b9413b":pending?"#c88716":completed?"#238557":event.color,cursor:editable?"pointer":"default"}} title={`${event.title} · ${event.startTime}–${event.endTime}${overridesFixed?" · SOBRESCRIBE GRILLA FIJA":""}${ghost?" · CANCELADA":denied?` · DENEGADA${event.denialReason?` · ${event.denialReason}`:""}`:pending?" · PENDIENTE DE APROBACIÓN":completed?` · FINALIZADA · Uso real ${event.actualStartTime||event.startTime}–${event.actualEndTime||event.endTime}`:delayed?` · RETRASO ${event.delayMinutes} min`:editable?" · Clic para editar":""}`}><b>{ghost?"CANCELADA · ":denied?"DENEGADA · ":pending?"PENDIENTE · ":completed?"FINALIZADA · ":delayed?"RETRASADA · ":overridesFixed?"SOBRESCRIBE GRILLA · ":""}{event.title}</b><span>{event.startTime}–{event.endTime}{completed?` · Real ${event.actualStartTime||event.startTime}–${event.actualEndTime||event.endTime}`:delayed&&event.delayMinutes?` · +${event.delayMinutes} min`:""}</span></div> }
 function BufferBlock({end}:{end:string}){if(!end)return null;const top=(timeMinutes(end)-6*60)*(64/60);return <div className="operation-buffer" style={{top,height:16}} title="15 minutos reservados para orden y traslado de Operaciones"><b>OPERACIONES · 15 MIN</b></div>}
 function MonthView({cursor,reservations}:{cursor:Date;reservations:Event[]}) { const first=new Date(cursor.getFullYear(),cursor.getMonth(),1); const start=monday(first); return <div className="month"><div className="month-head">{DAYS.map(d=><b key={d}>{d}</b>)}</div><div className="month-grid">{Array.from({length:42},(_,i)=>addDays(start,i)).map(d=><div className={d.getMonth()!==cursor.getMonth()?"muted":""} key={iso(d)}><span>{d.getDate()}</span>{reservations.filter(r=>r.date===iso(d)).slice(0,3).map(r=>{const cancelled=r.status==="cancelada",denied=r.status==="denegada",pending=r.status==="pendiente",completed=r.status==="completada";return <i key={r.id} className={cancelled?"month-cancelled":completed?"month-completed":""} style={{background:cancelled||denied?"#b9413b":pending?"#c88716":completed?"#238557":r.color}}>{r.startTime} {cancelled?"CANCELADA · ":denied?"DENEGADA · ":pending?"PENDIENTE · ":completed?"FINALIZADA · ":""}{r.fixedOverride?"SOBRESCRIBE GRILLA - ":""}{r.title}</i>})}</div>)}</div></div> }
 function Availability({reservations}:{reservations:Event[];fixed:Event[]}) { const today=iso(new Date()),count=(type:string)=>reservations.filter(r=>r.date===today&&r.locationType===type&&!["cancelada","denegada"].includes(r.status||"")).length; return <>{[["Estudio TV","estudio"],["Estudio de Radio","radio"],["Exteriores","exteriores"],["Chroma","chroma"]].map(([label,type])=><div className="availability" key={type}><div><b>{label}</b><span>Solicitudes vigentes hoy</span></div><strong>{count(type)}</strong></div>)}</> }
