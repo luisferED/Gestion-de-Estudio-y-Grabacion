@@ -174,3 +174,7 @@ export const authSessions = sqliteTable("auth_sessions", {
   expiresAt: text("expires_at").notNull(),
   createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 }, table => [index("auth_sessions_expiry").on(table.expiresAt)]);
+
+export const staffRoles = sqliteTable("staff_roles", {
+  name: text("name").primaryKey().notNull(),
+});

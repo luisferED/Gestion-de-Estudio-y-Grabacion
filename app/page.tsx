@@ -19,8 +19,8 @@ const COLORS = ["#4976BA", "#E26954", "#56A68A", "#8D6CC4", "#E5A23B", "#D1709A"
 const MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const DAYS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const AREAS=["PRODUCCIÓN","REDACCIÓN","COMERCIAL","MARKETING","TI","GERENCIA","TALENTO HUMANO"];
-const CREW_ROLES=["REALIZADOR","SONIDISTA","OPERADOR DE VTR","CAMARÓGRAFO","ASISTENTE DE SONIDO","TÉCNICO","ILUMINADOR","TITULADOR"];
-const OPERATIONAL_CREW_ROLES=CREW_ROLES.filter(role=>role!=="TÉCNICO"),TECHNICAL_CREW_ROLES=CREW_ROLES.filter(role=>role==="TÉCNICO");
+import {useStaffRoles} from "./use-staff-roles";
+
 const EDITING_ROLES=["EDITOR","CAMAROGRAFO","FILMAKER","CLIPEADOR"];
 const EQUIPMENT_NEEDS=["CÁMARAS","LUCES","MICRÓFONOS","AUDIO","INTERCOMUNICACIÓN","CABLEADO / ENERGÍA","MONITOREO / VTR","OTRO APOYO"];
 const CHANGE_REASONS=["Canceló el invitado","Falla de coordinación","No llegó el invitado","Falla técnica u operativa","Otro"];
@@ -36,6 +36,8 @@ function needsManualStaff(date:string,location:string){return location==="chroma
 
 export default function Home() {
   const {user}=useAuth();
+  const {roles:CREW_ROLES}=useStaffRoles(Boolean(user));
+  const OPERATIONAL_CREW_ROLES=CREW_ROLES.filter(role=>role!=="TÉCNICO"),TECHNICAL_CREW_ROLES=["TÉCNICO"];
   const [view, setView] = useState<"día"|"semana"|"mes">("semana");
   const [cursor, setCursor] = useState(new Date());
   const [reservations, setReservations] = useState<Event[]>([]);

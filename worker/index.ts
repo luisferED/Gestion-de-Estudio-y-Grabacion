@@ -92,6 +92,8 @@ const worker = {
         const adminRole=["administrador","jefe_operaciones","productor"].includes(session.role);
         const productionChiefRole=session.role==="jefe_produccion";
         const metricsRole=["administrador","jefe_operaciones"].includes(session.role);
+        if(mutating&&pathMatches("/api/staff-roles")&&!metricsRole)
+          return Response.json({error:"Sin permiso para crear cargos."},{status:403});
         const central=["/api/users","/api/staff","/api/work-shifts","/api/duty-shifts","/api/smtp-settings","/api/reservations/purge"];
         if(central.some(pathMatches)&&!["administrador","jefe_operaciones"].includes(session.role))
           return Response.json({error:"Acceso exclusivo de Administración y Operaciones."},{status:403});

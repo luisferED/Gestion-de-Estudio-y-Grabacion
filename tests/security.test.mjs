@@ -73,6 +73,12 @@ test('Production Chief and Producer cannot reach metrics or central administrati
   assert.equal((await request('/api/reservations','jefe_produccion','PATCH')).status,200);
 });
 test('only Administrator can mutate users; operational staff can read the list',async()=>{
+  for(const role of ['administrador','jefe_operaciones'])
+    assert.equal((await request('/api/staff-roles',role,'POST')).status,200);
+  for(const role of ['productor','jefe_produccion','operador','visor']){
+    assert.equal((await request('/api/staff-roles',role)).status,200);
+    assert.equal((await request('/api/staff-roles',role,'POST',{'x-ed-user-role':'administrador'})).status,403);
+  }
   assert.equal((await request('/api/users','jefe_operaciones')).status,200);
   assert.equal((await request('/api/users','jefe_operaciones','PATCH')).status,403);
   assert.equal((await request('/api/users','administrador','PATCH')).status,200);

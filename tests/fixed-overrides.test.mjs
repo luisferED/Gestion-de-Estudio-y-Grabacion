@@ -143,7 +143,7 @@ test('projection is limited to date/resource/approved lifecycle and includes ope
 
 test('rendered weekly calendar hides and restores fixed blocks only on the affected day',async()=>{
   let source=await readFile(new URL('../app/page.tsx',import.meta.url),'utf8');
-  source=source.replace('import {useAuth} from "./auth-context";','const useAuth=()=>({user:null});').replace(/^import ["'][^"']+\.css["'];\r?\n/gm,'')
+  source=source.replace('import {useStaffRoles} from "./use-staff-roles";','const useStaffRoles=()=>({roles:[]});').replace('import {useAuth} from "./auth-context";','const useAuth=()=>({user:null});').replace(/^import ["'][^"']+\.css["'];\r?\n/gm,'')
     .replace('from "react"','from '+JSON.stringify(import.meta.resolve('react')))
     .replace('import {appFetch as fetch,appPath} from "../lib/app-path";','const fetch=()=>{throw Error("No network")},appPath=x=>x;')
     .replace('from "../lib/fixed-schedule"','from '+JSON.stringify(fixedUrl));

@@ -12,7 +12,11 @@ test('Chroma lifecycle and fixed-date exceptions on isolated D1 with approved mi
       import * as metrics from './app/api/metrics/route';
       import * as operators from './app/api/operators/route';
       import * as programs from './app/api/programs/route';
-      const routes = {reservations,schedule,metrics,operators,programs};
+      import * as roles from './app/api/staff-roles/route';
+      import * as staff from './app/api/staff/route';
+      import * as shifts from './app/api/work-shifts/route';
+      import * as duty from './app/api/duty-shifts/route';
+      const routes = {duty,reservations,schedule,metrics,operators,programs,roles,staff,shifts};
       export default {fetch(request) {
         const route = routes[new URL(request.url).pathname.slice(1)];
         return route[request.method](request);
@@ -30,7 +34,7 @@ test('Chroma lifecycle and fixed-date exceptions on isolated D1 with approved mi
   try {
     const db = await mf.getD1Database('DB');
     const manifest = JSON.parse(await readFile('tools/migrations-approved.json', 'utf8'));
-    assert.equal(Object.keys(manifest).length, 25);
+    assert.equal(Object.keys(manifest).length, 26);
     for (const name of Object.keys(manifest).sort()) {
       const sql = await readFile('drizzle/' + name, 'utf8');
       const statements = name.startsWith('0021_')
@@ -153,6 +157,26 @@ test('Chroma lifecycle and fixed-date exceptions on isolated D1 with approved mi
     const writes = await Promise.allSettled([insert(),insert()]);
     assert.equal(writes.filter(result=>result.status==='fulfilled').length,1);
     assert.match(String(writes.find(result=>result.status==='rejected')?.reason),/RESERVATION_TIME_CONFLICT/);
+    expect(await send('roles','POST',{name:'Colorista'},'productor'),403);
+    expect(await send('roles','POST',{name:' técnico '}),409);
+    expect(await send('roles','POST',{name:'TECNICO'}),409);
+    expect(await send('roles','POST',{name:'sonidista'}),409);
+    expect(await send('roles','POST',{name:'  Colorista  sénior '}),201);
+    expect(await send('roles','POST',{name:'COLORISTA SÉNIOR'},'administrador'),409);
+    const role='COLORISTA SÉNIOR';
+    assert.deepEqual(expect(await send('roles','GET',null,'operador'),200).roles,[role]);
+    const member=expect(await send('staff','POST',{name:'Ana Prueba',role,studios:'estudio'}),201).member;
+    assert.equal(member.role,role);
+    const shift=expect(await send('shifts','POST',{staffName:member.name,role,resource:'estudio',
+      weekdays:'1,2,3,4,5',startTime:'08:00',endTime:'10:00'}),201).shift;
+    assert.equal(shift.role,role);
+    const tech=expect(await send('staff','POST',{name:'Prueba Técnica',role:'TÉCNICO',studios:'estudio'}),201).member;
+    const duty={date:'2026-12-19',label:'Prueba',resource:'estudio',startTime:'08:00',endTime:'12:00'};
+    expect(await send('duty','POST',{...duty,staff:[tech]}),400);
+    const assignedDuty=expect(await send('duty','POST',{...duty,staff:[tech,member]}),201);
+    assert.deepEqual(assignedDuty.assignments.map(item=>item.role),[role]);
+    const booking=expect(await post({locationType:'estudio',date:'2026-12-14',crewDetail:role}),201);
+    assert.equal(booking.reservation.crewDetail,role);
     assert.equal((await db.prepare('SELECT count(*) n FROM smtp_settings').first()).n,0);
     assert.ok((await db.prepare('SELECT count(*) n FROM audit_logs WHERE reservation_id=?').bind(assigned.id).first()).n>=4);
   } finally {
