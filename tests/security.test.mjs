@@ -79,6 +79,12 @@ test('only Administrator can mutate users; operational staff can read the list',
     assert.equal((await request('/api/staff-roles',role)).status,200);
     assert.equal((await request('/api/staff-roles',role,'POST',{'x-ed-user-role':'administrador'})).status,403);
   }
+  for(const method of ['GET','POST','PATCH','DELETE']){
+    for(const role of ['administrador','jefe_operaciones'])
+      assert.equal((await request('/api/duty-shifts',role,method)).status,200);
+    for(const role of ['productor','operador','visor','jefe_produccion'])
+      assert.equal((await request('/api/duty-shifts',role,method)).status,403);
+  }
   assert.equal((await request('/api/users','jefe_operaciones')).status,200);
   assert.equal((await request('/api/users','jefe_operaciones','PATCH')).status,403);
   assert.equal((await request('/api/users','administrador','PATCH')).status,200);
